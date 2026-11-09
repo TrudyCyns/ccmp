@@ -96,8 +96,9 @@ class CCMP_Simulation:
         Receiver logic: Decrypts payload, verifies MIC, and checks for replay attacks.
         Uses AESCCM for the combined decryption/verification in one step.
         """
-        # Extract received data and convert back to bytes
-        received_nonce = binascii.unhexlify(received_frame["nonce_hex"])
+        # Extract received data and convert back to bytes.
+        # As in real CCMP, the receiver builds the nonce itself from the PN in the header, so the PN that passes the replay check is the same PN the MIC is bound to.
+        received_nonce = self.generate_ccmp_nonce(received_frame["PN_int"])
         received_aad = binascii.unhexlify(received_frame["aad_hex"])
         received_ciphertext_with_mic = binascii.unhexlify(received_frame["encrypted_data_with_mic_hex"])
         received_PN_bytes = received_frame["ccmp_header_pn_bytes"]

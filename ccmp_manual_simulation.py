@@ -1,5 +1,6 @@
 import binascii
 import math
+import hmac
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
 from cryptography.exceptions import InvalidTag
@@ -114,10 +115,11 @@ class CCMP_Manual_Simulation:
         mic = T_i[:self.MIC_LENGTH] 
         return mic
 
-    def encrypt_ctr(self, tk, nonce_13b, data_to_process):
+    def encrypt_ctr(self, tk, nonce_13b, data_to_process, start_counter=1):
         """
         Simulates AES-CTR mode (for encryption or decryption).
         Generates the key stream by encrypting C0, C1, C2, etc., and XORs with data.
+        CCM reserves counter 0 (A0) for encrypting the MIC, so the pauload starts at counter 1 (start_counter=1) and the MIC is processed with start_counter=0
         """
         
         c0 = self.construct_c0_block(nonce_13b)
@@ -132,7 +134,7 @@ class CCMP_Manual_Simulation:
         
         for i in range(num_blocks):
             # Increment the counter field (last 2 bytes)
-            counter_val = int.from_bytes(c0[-2:], byteorder='big') + i
+            counter_val = start_counter + i
             # Construct the C_i block (C0_prefix + counter_val)
             c_i = c0[:-2] + counter_val.to_bytes(2, byteorder='big')
             
@@ -157,9 +159,10 @@ class CCMP_Manual_Simulation:
         # 1. Calculate MIC (MIC is calculated over AAD + Plaintext)
         calculated_mic = self.calculate_mic(self.TEMPORAL_KEY, nonce, self.AAD, plaintext_message)
         
-        # 2. Encrypt Payload + MIC (CTR is run over Payload + MIC)
-        data_to_encrypt = plaintext_message + calculated_mic
-        ciphertext_with_mic = self.encrypt_ctr(self.TEMPORAL_KEY, nonce, data_to_encrypt)
+        # 2. Encrypt: payload with counters 1, 2, ...; MIC with counter 0 (as CCM specifies)
+        encrypted_payload = self.encrypt_ctr(self.TEMPORAL_KEY, nonce, plaintext_message, start_counter=1)
+        encrypted_mic = self.encrypt_ctr(self.TEMPORAL_KEY, nonce, calculated_mic, start_counter=0)
+        ciphertext_with_mic = encrypted_payload + encrypted_mic
         
         simulated_frame = {
             "PN_int": self.current_PN,
@@ -178,21 +181,25 @@ class CCMP_Manual_Simulation:
     def simulate_receiver(self, received_frame: dict):
         """Performs decryption and verification: Decrypt (CTR) -> Verify MIC -> Check PN."""
         received_PN_int = received_frame["PN_int"]
-        received_nonce = received_frame["nonce_bytes"]
+        # As in real CCMP, the receiver builds the nonce itself from the PN in the header, so the PN that passes the replay check is the same PN the MIC is bound to.
+        received_nonce = self.generate_ccmp_nonce(received_PN_int)
         received_aad = received_frame["aad"]
         received_ciphertext_with_mic = received_frame["ciphertext_with_mic"]
         
-        # 1. Decrypt (AES-CTR)
-        decrypted_data_with_mic = self.encrypt_ctr(self.TEMPORAL_KEY, received_nonce, received_ciphertext_with_mic)
+        # 1. Decrypt (AES-CTR): payload with counters 1, 2, ...; MIC with counter 0
+        plaintext_payload = self.encrypt_ctr(self.TEMPORAL_KEY, received_nonce, received_ciphertext_with_mic[:-self.MIC_LENGTH], start_counter=1)
         
-        # 2. Separate Plaintext and Received MIC
-        received_mic = decrypted_data_with_mic[-self.MIC_LENGTH:]
-        plaintext_payload = decrypted_data_with_mic[:-self.MIC_LENGTH]
+        # 2. Recover the received MIC
+        received_mic = self.encrypt_ctr(self.TEMPORAL_KEY, received_nonce, received_ciphertext_with_mic[-self.MIC_LENGTH:], start_counter=0)
         
         # 3. Calculate/Verify MIC (MIC is calculated over AAD + Decrypted Plaintext)
         computed_mic = self.calculate_mic(self.TEMPORAL_KEY, received_nonce, received_aad, plaintext_payload)
         
-        if computed_mic != received_mic:
+        # if computed_mic != received_mic:
+        #     raise IntegrityCompromisedError("Frame integrity compromised (MIC mismatch). ")
+        # tha above != comparison stops at the first differung byte and leaks timing. Fixed below witha constant-time implementation:
+
+        if not hmac.compare_digest(computed_mic, received_mic):
             raise IntegrityCompromisedError("Frame integrity compromised (MIC mismatch). ")
             
         print(f"--- Receiver Output (PN: {self.current_PN}) ---")

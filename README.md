@@ -1,6 +1,6 @@
 # CCMP Implementation: Library Abstraction vs. Bare-Metal Simulation
 
-### The "Why" Behind this Project
+## The "Why" Behind this Project
 
 In modern network security, we often rely on high-level primitives like the `cryptography` library's `AESCCM` to handle our encryption and integrity checks. While efficient, these abstractions hide the intricate dance of the **IEEE 802.11i** standard.
 
@@ -31,11 +31,9 @@ The manual implementation simulates the following critical CCMP functions:
 - `calculate_mic`: Manually XORs blocks ($T_i = AES(T_{i-1} \oplus P_i)$) to generate the 64-bit MIC.
 - `encrypt_ctr`: Simulates the key-stream generation and XORing for data confidentiality.
 
-## Findings: The Abstraction Gap
+## Findings: Cross-Checking Against the Library
 
-Interestingly, while both implementations are functionally correct and secure, the final ciphertexts often differ slightly despite identical inputs.
-
-Small variations in the construction of the $B_0$ block flags, length field formatting, or the specific zero-padding logic for Associated Authenticated Data (AAD) can lead to different MIC outputs. This highlights how "standard" protocols can have implementation nuances that libraries handle silently under the hood.
+My first version of the manual simulation produced a different ciphertext from AESCCM for identical inputs. The MIC itself matched; the difference came from the counter blocks. My CTR step started the payload at counter 0 and encrypted the MIC with the next block, but CCM reserves counter block $A_0$ for encrypting the MIC and starts the payload at $A_1$. With that fixed, both implementations produce identical output byte for byte.
 
 ## Error Handling & Security
 
